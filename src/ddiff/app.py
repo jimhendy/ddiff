@@ -597,10 +597,19 @@ def options_from(args) -> Options:
     )
 
 
+def _safe_streams() -> None:
+    """Never crash printing →, ✓, █… to a stream that can't encode them (a Windows pipe is cp1252)."""
+    for stream in (sys.stdout, sys.stderr):
+        encoding = (getattr(stream, "encoding", None) or "").lower().replace("-", "")
+        if encoding != "utf8" and hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     opts = options_from(args)
     if args.summary or args.json or args.output:
+        _safe_streams()
         err = Console(stderr=True)
         try:
             progress = (

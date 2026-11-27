@@ -312,3 +312,21 @@ def test_cli_exit_codes(tmp_path, capsys):
     with pytest.raises(SystemExit) as e:
         main([a, b, "-o", str(tmp_path / "d.csv"), "-k", "id"])
     assert e.value.code == 1 and len(pd.read_csv(tmp_path / "d.csv")) == 4
+
+
+def test_summary_to_a_stream_that_cant_encode_arrows(tmp_path, monkeypatch):
+    # a Windows pipe: cp1252 has no → ✓ █
+    import io
+    import sys
+
+    a = write(OLD, tmp_path / "a.parquet")
+    b = write(NEW, tmp_path / "b.csv")
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    err = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    with pytest.raises(SystemExit) as e:
+        main([a, b, "--summary"])
+    assert e.value.code == 1
+    out.flush()
+    assert b"a.parquet" in out.buffer.getvalue()
