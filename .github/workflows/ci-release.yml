@@ -1,0 +1,144 @@
+name: CI and Release
+
+on:
+  pull_request:
+  push:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+jobs:
+  quality:
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.11", "3.12", "3.13", "3.14"]
+        include:
+          - os: windows-latest
+            python: "3.14"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Sync dependencies
+        run: uv sync --python ${{ matrix.python }} --group dev
+
+      # Lint and formatting don't depend on the platform or Python
+      - name: Ruff lint
+        if: runner.os == 'Linux' && matrix.python == '3.14'
+        run: uv run ruff check
+
+      - name: Ruff format check
+        if: runner.os == 'Linux' && matrix.python == '3.14'
+        run: uv run ruff format --check
+
+      - name: Test
+        run: uv run python -m pytest -q
+
+  install:
+    name: uv tool install (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Build the wheel
+        run: uv build --wheel --out-dir dist
+
+      # The way users install ddiff: an isolated tool environment, Python fetched by uv
+      - name: Install with uv tool install
+        run: uv tool install --python 3.14 dist/*.whl
+
+      - name: Put uv's tool commands on PATH
+        run: uv tool dir --bin >> "$GITHUB_PATH"
+
+      - name: Run the installed command
+        run: ddiff --version
+
+      - name: Smoke test the installed package
+        run: |
+          tool_dir="$(uv tool dir)/ddiff-tui"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            python="$tool_dir/Scripts/python.exe"
+          else
+            python="$tool_dir/bin/python"
+          fi
+          "$python" tests/smoke_installed.py
+
+  pypi:
+    name: Publish to PyPI
+    needs: [quality, install]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Build package
+        run: uv build
+
+      - name: Check if version already exists on PyPI
+        id: version_check
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, tomllib, urllib.error, urllib.request
+
+          pyproject = tomllib.loads(pathlib.Path("pyproject.toml").read_text())
+          name = pyproject["project"]["name"]
+          version = pyproject["project"]["version"]
+          exists = False
+
+          try:
+              with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/json", timeout=15) as r:
+                  releases = json.load(r).get("releases", {})
+                  exists = version in releases and bool(releases.get(version))
+          except urllib.error.HTTPError as e:
+              if e.code != 404:
+                  raise
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"package_name={name}\n")
+              f.write(f"package_version={version}\n")
+              f.write(f"version_exists={str(exists).lower()}\n")
+          PY
+
+      - name: Publish to PyPI (OIDC trusted publishing)
+        if: steps.version_check.outputs.version_exists != 'true'
+        run: uv publish --trusted-publishing always dist/*
+
+      - name: Create GitHub Release
+        if: steps.version_check.outputs.version_exists != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version_check.outputs.package_version }}
+          target_commitish: ${{ github.sha }}
+          name: v${{ steps.version_check.outputs.package_version }}
+          generate_release_notes: true
+          # Not dist/*: uv build also writes a .gitignore there
+          files: |
+            dist/*.whl
+            dist/*.tar.gz
+
+      - name: Report skipped publish
+        if: steps.version_check.outputs.version_exists == 'true'
+        run: echo "PyPI publish skipped — v${{ steps.version_check.outputs.package_version }} already exists."
