@@ -69,9 +69,13 @@ it. Read this before making big changes.
   internals. Defining them breaks startup in confusing ways. A widget id
   shared by a `TabPane` and a widget inside it (`#summary`) fails too. Tab panes
   are `tab-*`.
-- **`TabbedContent` follows focus** (as in dx). When a modal closes, focus
-  returns to the widget that had it, which pulls its tab back to the front. A
-  dialog that switches tabs does it in `call_after_refresh`.
+- **`TabbedContent` follows focus** (as in dx). When a modal closes, the main
+  screen re-focuses the widget that had focus, which pulls its tab back to the
+  front. The order of that and the dialog's callback depends on timing:
+  `call_after_refresh` alone failed 17 times in 20 on one CPU core
+  (`taskset -c 0`), and on CI's Python 3.11 runner. `_after_dialog` sets the
+  *main screen's* focus to the new tab's widget first, so the refocus lands
+  there. Test focus changes under `taskset -c 0`.
 - **Keys pressed while a view is building.** A filter or sort pressed mid-build
   used to change the state but never re-run the query, so the screen and status
   bar disagreed. Now they set `_pending`, and the view is rebuilt when the

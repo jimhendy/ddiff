@@ -379,6 +379,17 @@ class DiffApp(App):
         self.query_one(TabbedContent).active = tab
         self._focus_tab()
 
+    def _after_dialog(self, tab: str, then, *args) -> None:
+        """Switch to ``tab`` once a dialog has closed, then run ``then(*args)``.
+
+        TabbedContent follows focus, and when a dialog closes the main screen re-focuses
+        whatever it had focused before, pulling that tab back to the front. So the main
+        screen's focus moves to the new tab's widget first (the dialog may still be on top,
+        so query the main screen, not the active one)."""
+        main = self.screen_stack[0]
+        main.set_focus(main.query_one(TAB_FOCUS[tab]))
+        self.call_after_refresh(then, *args)
+
     def action_column(self) -> None:
         if not self.ready:
             return
@@ -388,8 +399,8 @@ class DiffApp(App):
             return
 
         def done(result):
-            if result == "filter":  # after the modal's focus is restored, or the tab follows it back
-                self.call_after_refresh(self._filter_on, col)
+            if result == "filter":
+                self._after_dialog("tab-rows", self._filter_on, col)
 
         self.push_screen(ColumnScreen(self.diff, col), done)
 
@@ -453,7 +464,7 @@ class DiffApp(App):
 
         def done(text):
             if text:
-                self.call_after_refresh(self._find_column, text)
+                self._after_dialog("tab-rows", self._find_column, text)
 
         self.push_screen(PromptScreen("Find a column", placeholder="name or part of one"), done)
 
